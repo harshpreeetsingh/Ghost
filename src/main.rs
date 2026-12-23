@@ -32,8 +32,22 @@ fn lock_dispatcher(path: &std::path::Path) -> Result<fs::File> {
     Ok(file)
 }
 
+fn internal_file(path: &std::path::Path, workdir: &std::path::Path) -> bool {
+    path.parent() == Some(workdir)
+        && matches!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(
+                "ghost.sqlite"
+                    | "ghost.sqlite.lock"
+                    | "ghost.sqlite-wal"
+                    | "ghost.sqlite-shm"
+                    | "ghost.sqlite-journal"
+            )
+        )
+}
 fn run(a: &[String]) -> Result<()> {
     ensure!(a.len() == 3, "see --help");
+    let workdir = fs::canonicalize(".")?;
     let root = fs::canonicalize(&a[0])?;
     let exe = fs::canonicalize(&a[2])?;
     ensure!(
@@ -52,10 +66,7 @@ fn run(a: &[String]) -> Result<()> {
             let p = e.path();
             if !e.file_type().is_ok_and(|t| t.is_file())
                 || p.extension().and_then(|x| x.to_str()) != Some(&a[1])
-                || p.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("ghost.sqlite")
+                || internal_file(&p, &workdir)
             {
                 continue;
             }
@@ -107,4 +118,20 @@ fn lock_is_exclusive_until_drop() -> Result<()> {
     drop(lock_dispatcher(&path)?);
     fs::remove_file(path)?;
     Ok(())
+}
+
+#[test]
+fn only_dispatcher_artifacts_in_workdir_are_reserved() {
+    let dir = std::path::Path::new("queue");
+    for name in [
+        "ghost.sqlite",
+        "ghost.sqlite.lock",
+        "ghost.sqlite-wal",
+        "ghost.sqlite-shm",
+        "ghost.sqlite-journal",
+    ] {
+        assert!(internal_file(&dir.join(name), dir));
+        assert!(!internal_file(&dir.join("inbox").join(name), dir));
+    }
+    assert!(!internal_file(&dir.join("ghost.sqlite.pdf"), dir));
 }
