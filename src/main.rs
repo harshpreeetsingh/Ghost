@@ -1,0 +1,72 @@
+use anyhow::{Result, ensure};
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.is_empty() || args[0] == "--help" {
+        println!("{}", include_str!("../README.md"));
+        return Ok(());
+    }
+    run(&args)
+}
+
+use rusqlite::Connection;
+use std::{
+    collections::HashMap,
+    fs,
+    process::Command,
+    time::{Duration, UNIX_EPOCH},
+};
+fn ready(last: Option<&String>, now: &str, done: bool) -> bool {
+    !done && last.is_some_and(|s| s == now)
+}
+fn run(a: &[String]) -> Result<()> {
+    ensure!(a.len() == 3, "see --help");
+    let root = fs::canonicalize(&a[0])?;
+    let exe = fs::canonicalize(&a[2])?;
+    let db = Connection::open("ghost.sqlite")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS sent(k TEXT PRIMARY KEY)")?;
+    let mut prev = HashMap::new();
+    loop {
+        let mut next = HashMap::new();
+        for e in fs::read_dir(&root)? {
+            let e = e?;
+            let p = e.path();
+            if !e.file_type()?.is_file()
+                || p.extension().and_then(|x| x.to_str()) != Some(&a[1])
+                || p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("ghost.sqlite")
+            {
+                continue;
+            }
+            let Ok(m) = e.metadata() else { continue };
+            let key = format!(
+                "{p:?}:{}:{}",
+                m.len(),
+                m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
+            );
+            let done =
+                db.query_row("SELECT EXISTS(SELECT 1 FROM sent WHERE k=?)", [&key], |r| {
+                    r.get(0)
+                })?;
+            if ready(prev.get(&p), &key, done) {
+                if Command::new(&exe).arg(&p).status()?.success() {
+                    db.execute("INSERT OR IGNORE INTO sent VALUES(?)", [&key])?;
+                } else {
+                    eprintln!("Retrying {p:?}")
+                }
+            }
+            next.insert(p, key);
+        }
+        prev = next;
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+#[test]
+fn stable_only() {
+    let k = "stamp".to_owned();
+    assert!(!ready(None, &k, false));
+    assert!(!ready(Some(&k), "edit", false));
+    assert!(ready(Some(&k), &k, false));
+    assert!(!ready(Some(&k), &k, true))
+}
