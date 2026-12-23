@@ -22,15 +22,19 @@ fn run(a: &[String]) -> Result<()> {
     ensure!(a.len() == 3, "see --help");
     let root = fs::canonicalize(&a[0])?;
     let exe = fs::canonicalize(&a[2])?;
+    ensure!(
+        root.is_dir() && exe.is_file(),
+        "expected a directory and executable"
+    );
     let db = Connection::open("ghost.sqlite")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS sent(k TEXT PRIMARY KEY)")?;
     let mut prev = HashMap::new();
     loop {
         let mut next = HashMap::new();
         for e in fs::read_dir(&root)? {
-            let e = e?;
+            let Ok(e) = e else { continue };
             let p = e.path();
-            if !e.file_type()?.is_file()
+            if !e.file_type().is_ok_and(|t| t.is_file())
                 || p.extension().and_then(|x| x.to_str()) != Some(&a[1])
                 || p.file_name()
                     .unwrap()
@@ -43,14 +47,21 @@ fn run(a: &[String]) -> Result<()> {
             let key = format!(
                 "{p:?}:{}:{}",
                 m.len(),
-                m.modified()?.duration_since(UNIX_EPOCH)?.as_nanos()
+                m.modified()?
+                    .duration_since(UNIX_EPOCH)
+                    .map(|t| t.as_nanos() as i128)
+                    .unwrap_or_else(|e| -(e.duration().as_nanos() as i128))
             );
             let done =
                 db.query_row("SELECT EXISTS(SELECT 1 FROM sent WHERE k=?)", [&key], |r| {
                     r.get(0)
                 })?;
             if ready(prev.get(&p), &key, done) {
-                if Command::new(&exe).arg(&p).status()?.success() {
+                if Command::new(&exe)
+                    .arg(&p)
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
                     db.execute("INSERT OR IGNORE INTO sent VALUES(?)", [&key])?;
                 } else {
                     eprintln!("Retrying {p:?}")
