@@ -4,13 +4,15 @@ Watch a folder and dispatch new files to a local program once they settle.
 
 ## Try it
 
-Install stable Rust and run from the repository root.
+Install Rust 1.89 or newer and run from the repository root.
 
 ```sh
 cargo run -- ./inbox pdf /usr/bin/wc
 ```
 
 Create the folder first. Ghost polls every two seconds and passes each stable matching path as a single argument without a shell. Existing files are eligible on first launch. Successful deliveries persist in ghost.sqlite by path, modification time and size. Handlers should be idempotent. Use a trusted folder and executable. Stop with Ctrl+C.
+
+Only one watcher can use a working directory at a time. The OS releases the lock when Ghost exits. Leave ghost.sqlite.lock in place. Use separate working directories for independent queues. A crash after the handler finishes but before SQLite commits can still cause a retry.
 
 ## Development
 

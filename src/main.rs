@@ -18,6 +18,20 @@ use std::{
 fn ready(last: Option<&String>, now: &str, done: bool) -> bool {
     !done && last.is_some_and(|s| s == now)
 }
+fn lock_dispatcher(path: &std::path::Path) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    file.try_lock().map_err(|err| {
+        anyhow::anyhow!(
+            "cannot acquire dispatcher lock {path:?} (another watcher may be running): {err}"
+        )
+    })?;
+    Ok(file)
+}
+
 fn run(a: &[String]) -> Result<()> {
     ensure!(a.len() == 3, "see --help");
     let root = fs::canonicalize(&a[0])?;
@@ -26,6 +40,8 @@ fn run(a: &[String]) -> Result<()> {
         root.is_dir() && exe.is_file(),
         "expected a directory and executable"
     );
+    // Hold this handle across the handler invocation and the delivery commit.
+    let _guard = lock_dispatcher(std::path::Path::new("ghost.sqlite.lock"))?;
     let db = Connection::open("ghost.sqlite")?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS sent(k TEXT PRIMARY KEY)")?;
     let mut prev = HashMap::new();
@@ -80,4 +96,15 @@ fn stable_only() {
     assert!(!ready(Some(&k), "edit", false));
     assert!(ready(Some(&k), &k, false));
     assert!(!ready(Some(&k), &k, true))
+}
+
+#[test]
+fn lock_is_exclusive_until_drop() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("ghost-test-{}.lock", std::process::id()));
+    let first = lock_dispatcher(&path)?;
+    assert!(lock_dispatcher(&path).is_err());
+    drop(first);
+    drop(lock_dispatcher(&path)?);
+    fs::remove_file(path)?;
+    Ok(())
 }
